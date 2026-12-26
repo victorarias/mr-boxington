@@ -5555,6 +5555,83 @@ fn build_script_output_embedding_a_shared_root_crosses_checkouts() {
     }
 }
 
+/// A workspace in a subdirectory of its checkout can have a build script that
+/// names a file beside the workspace. A result that holds such a path, in a
+/// generated file or in a directive, is not reused in another worktree.
+#[cfg(unix)]
+#[test]
+fn build_script_output_naming_a_file_above_the_workspace_stays_in_its_checkout() {
+    let settings = [("MBX_BUILD_SCRIPT_EXECUTION", "1")];
+    let generated = r#"std::fs::write(out.join("path.rs"), format!("{shared:?}")).unwrap();"#;
+    let directive = r#"println!("cargo::rustc-env=SHARED={}", shared.display());
+    std::fs::write(out.join("path.rs"), "env!(\"SHARED\")").unwrap();"#;
+    for (case, folder, emit) in [
+        ("generated", "shared", generated),
+        ("directive", "shared", directive),
+        ("directive, similar name", "workspace-shared", directive),
+    ] {
+        let store = tempfile::tempdir().unwrap();
+        let reports = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("first");
+        let second = root.path().join("second");
+        std::fs::create_dir_all(first.join(folder)).unwrap();
+        std::fs::create_dir_all(first.join("workspace/src")).unwrap();
+        std::fs::write(first.join(folder).join("data.txt"), "data\n").unwrap();
+        std::fs::write(
+            first.join("workspace/Cargo.toml"),
+            "[package]\nname = \"above-workspace-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            first.join("workspace/build.rs"),
+            format!(
+                r#"fn main() {{
+    println!("cargo::rerun-if-changed=../{folder}/data.txt");
+    std::fs::write("ran", "executed").unwrap();
+    let shared = std::fs::canonicalize("../{folder}/data.txt").unwrap();
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    {emit}
+}}
+"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            first.join("workspace/src/main.rs"),
+            "fn main() { println!(\"{}\", include!(concat!(env!(\"OUT_DIR\"), \"/path.rs\"))); }\n",
+        )
+        .unwrap();
+        std::fs::write(first.join(".gitignore"), "target\nran\n").unwrap();
+        generate_lockfile(&first.join("workspace"));
+        fixture_git(&first, &["init", "-q", "-b", "main"]);
+        fixture_git(&first, &["add", "-A"]);
+        fixture_git(&first, &["commit", "-q", "-m", "initial"]);
+        fixture_git(&first, &["worktree", "add", "-q", second.to_str().unwrap()]);
+        for (name, checkout) in [("first", &first), ("second", &second)] {
+            let workspace = checkout.join("workspace");
+            let (_, stderr) = build_with(
+                &workspace,
+                store.path(),
+                &reports.path().join(format!("{name}.json")),
+                &settings,
+            );
+            assert!(workspace.join("ran").exists(), "{case}, {name}: {stderr}");
+            let output = Command::new(workspace.join("target/debug/above-workspace-fixture"))
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout).trim(),
+                std::fs::canonicalize(checkout.join(folder).join("data.txt"))
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
+                "{case}, {name}: the program names another checkout's file"
+            );
+        }
+    }
+}
+
 /// Canonical OUT_DIR strings in directives must follow the receiving checkout,
 /// even though Cargo's target path names a symlink to a different managed view.
 #[cfg(unix)]

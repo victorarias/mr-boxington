@@ -1456,7 +1456,7 @@ fn root_spellings(mappings: &[PathMapping]) -> Vec<(String, String)> {
 /// the second would hand a restore a directory that never existed.
 /// [`normalize_mapped_path`] gets this from comparing components; here the
 /// following byte has to say it.
-fn ends_at_boundary(haystack: &[u8], end: usize) -> bool {
+pub(crate) fn ends_at_boundary(haystack: &[u8], end: usize) -> bool {
     match haystack.get(end) {
         None => true,
         Some(byte) => !(byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')),

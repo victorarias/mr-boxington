@@ -2,10 +2,10 @@
 
 use crate::ar::ArDeterminism;
 use crate::materialize::{
-    apply_file_mode, denormalize_output_text, file_mode, find_blobs, normalize_output_text,
-    normalize_output_text_with_aliases, read_canonical_blob, read_verified_blob, record_action_hit,
-    replay_bytes, staging_directory, validate_file_mode, with_resolved_root_aliases,
-    written_spellings,
+    apply_file_mode, denormalize_output_text, ends_at_boundary, file_mode, find_blobs,
+    normalize_output_text, normalize_output_text_with_aliases, read_canonical_blob,
+    read_verified_blob, record_action_hit, replay_bytes, staging_directory, validate_file_mode,
+    with_resolved_root_aliases, written_spellings,
 };
 use crate::session;
 use eyre::{Context as _, Result, bail};
@@ -50,7 +50,7 @@ pub(crate) const ACTION_SCHEMA_VERSION: u8 = 6;
 /// otherwise store its unchecked result under the same action key, over one
 /// that was checked. This is not the schema version, which a cache server
 /// refuses when it is newer than the one it knows.
-const PORTABILITY_VERSION: u8 = 3;
+const PORTABILITY_VERSION: u8 = 4;
 
 #[derive(Debug, Serialize)]
 struct Invocation<'a> {
@@ -1269,6 +1269,19 @@ fn parse_prediction(
     {
         prediction.head = prediction.head || embeds_commit(stderr, commit);
     }
+    if let Some(prediction) = &mut prediction {
+        let checkout = CheckoutPaths::around(&embedded_root_needles(|name| std::env::var_os(name)));
+        let workspace = session::WORKSPACE_ROOT_ENV;
+        if (checkout.named_in(stdout) || checkout.named_in(stderr))
+            && !prediction
+                .embedded_roots
+                .iter()
+                .any(|name| name == workspace)
+        {
+            prediction.embedded_roots.push(workspace.into());
+            prediction.portable_out_dir = false;
+        }
+    }
     Ok(prediction)
 }
 
@@ -2368,6 +2381,52 @@ fn embedded_root_needles(
     roots
 }
 
+/// Finds paths that lie in the checkout around the workspace but under none of
+/// the roots, such as `<checkout>/proto` for a workspace in `<checkout>/rust`.
+/// They have no placeholder, so a result that names one is keyed on the
+/// workspace root and stays in its checkout.
+struct CheckoutPaths {
+    checkouts: BTreeSet<String>,
+    roots: BTreeSet<String>,
+}
+
+impl CheckoutPaths {
+    fn around(roots: &[(&'static str, BTreeSet<String>)]) -> Self {
+        let written = |path: &str| written_spellings(path).map(|(spelling, _)| spelling);
+        let checkouts = roots
+            .iter()
+            .filter(|(name, _)| *name == session::WORKSPACE_ROOT_ENV)
+            .flat_map(|(_, workspaces)| workspaces)
+            .filter_map(|workspace| {
+                let workspace = Path::new(workspace);
+                workspace
+                    .ancestors()
+                    .find(|directory| crate::util::is_checkout_root(directory))
+                    .filter(|checkout| *checkout != workspace)?
+                    .to_str()
+            })
+            .flat_map(written)
+            .collect();
+        let roots = roots
+            .iter()
+            .flat_map(|(_, needles)| needles)
+            .flat_map(|needle| written(needle))
+            .collect();
+        Self { checkouts, roots }
+    }
+
+    fn named_in(&self, text: &[u8]) -> bool {
+        let names = |start: usize, path: &String| {
+            text[start..].starts_with(path.as_bytes()) && ends_at_boundary(text, start + path.len())
+        };
+        self.checkouts.iter().any(|checkout| {
+            memchr::memmem::find_iter(text, checkout.as_bytes()).any(|start| {
+                names(start, checkout) && !self.roots.iter().any(|root| names(start, root))
+            })
+        })
+    }
+}
+
 /// The roots whose paths appear in the output tree, in a file or a symlink
 /// target, and whether `commit` appears there too. The roots are empty when
 /// the tree is portable to any location.
@@ -2411,6 +2470,7 @@ fn search_output_tree(
             (*name, written)
         })
         .collect::<Vec<_>>();
+    let checkout = CheckoutPaths::around(roots);
     let mut found = BTreeSet::new();
     let mut found_commit = false;
     let mut search = |haystack: &[u8]| {
@@ -2435,6 +2495,9 @@ fn search_output_tree(
             if !found.contains(name) && needles.iter().any(|needle| names(needle)) {
                 found.insert(*name);
             }
+        }
+        if !found.contains(session::WORKSPACE_ROOT_ENV) && checkout.named_in(haystack) {
+            found.insert(session::WORKSPACE_ROOT_ENV);
         }
     };
     let mut named_commit = false;
