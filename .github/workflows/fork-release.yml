@@ -1,0 +1,92 @@
+name: fork-release
+
+# Builds this fork's mbx: an upstream release with our fixes on top.
+# A push to fork/<version> builds and tests it. A tag v<version>-fork.<n>
+# also publishes it as a release of this repository.
+
+on:
+  push:
+    branches: ["fork/**"]
+    tags: ["v*-fork.*"]
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          # The oldest Ubuntu image, so the program also starts on systems with
+          # an older glibc than ours.
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component llvm-tools
+          rustup default stable
+          rustup target add "${{ matrix.target }}"
+      - name: Test the fork's fixes
+        run: |
+          for name in \
+            build_script_output_naming_a_file_above_the_workspace_stays_in_its_checkout \
+            returning_to_privately_compiled_content_rebuilds_dependents; do
+            cargo test --locked --package mbx --test build -- --exact "$name" | tee test.log
+            grep -q "1 passed" test.log
+          done
+      - name: Build with a training run
+        env:
+          MBX_RELEASE: 1
+          MBX_PGO_TARGET: ${{ matrix.target }}
+          CFLAGS: ${{ runner.os == 'macOS' && '-fno-profile-generate -fno-profile-use' || '' }}
+          CXXFLAGS: ${{ runner.os == 'macOS' && '-fno-profile-generate -fno-profile-use' || '' }}
+        run: benchmarks/pgo.bash
+      - name: Pack
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir pack
+          cp "target/$TARGET/release/mbx" LICENSE NOTICE pack/
+          tar -C pack -czf "mbx-$TARGET.tar.gz" mbx LICENSE NOTICE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mbx-${{ matrix.target }}
+          path: mbx-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: files
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd files
+          sha256sum mbx-*.tar.gz > SHA256SUMS
+          gh release create "$TAG" --verify-tag --title "$TAG" \
+            --notes "mbx ${TAG%-fork.*} with our fixes. The commits after the upstream tag show them." \
+            mbx-*.tar.gz SHA256SUMS
