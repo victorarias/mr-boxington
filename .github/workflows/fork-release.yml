@@ -30,7 +30,7 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             runner: ubuntu-22.04
           - target: aarch64-apple-darwin
-            runner: macos-latest
+            runner: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,6 +48,11 @@ jobs:
             cargo test --locked --package mbx --test build -- --exact "$name" | tee test.log
             grep -q "1 passed" test.log
           done
+      - name: Test links without PIE
+        if: runner.os == 'Linux'
+        run: |
+          cargo test --locked --package mbx --test build -- --exact a_program_linked_without_pie_is_restored_in_another_checkout | tee test.log
+          grep -q "1 passed" test.log
       - name: Build with a training run
         env:
           MBX_RELEASE: 1
