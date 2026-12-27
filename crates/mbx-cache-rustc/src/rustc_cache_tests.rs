@@ -2618,6 +2618,41 @@ fn nix_sysroots_are_keyed_by_their_full_store_paths() {
 
 #[cfg(unix)]
 #[test]
+fn checkouts_look_a_crate_behind_a_link_out_of_the_workspace_up_alike() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    let digest = |checkout: &str, source: &str| {
+        let workspace = home.join(checkout).join("workspace");
+        std::fs::create_dir_all(workspace.join("../shared/src")).unwrap();
+        std::fs::write(workspace.join("../shared/src/lib.rs"), "source").unwrap();
+        let _ = std::os::unix::fs::symlink("../shared", workspace.join("shared"));
+        let source = source.replace("{checkout}", home.join(checkout).to_str().unwrap());
+        RustcInvocation::parse(&args(&[
+            "--crate-name=shared",
+            "--crate-type=lib",
+            "--emit=dep-info,metadata,link",
+            &source,
+        ]))
+        .unwrap()
+        .invocation_digest(&ActionContext {
+            working_dir: workspace.clone(),
+            path_mappings: vec![
+                PathMapping::new(&workspace, "workspace"),
+                PathMapping::new(&home, "home"),
+            ],
+            ..context(&[])
+        })
+        .unwrap()
+    };
+    let relative = "shared/src/lib.rs";
+    assert_eq!(digest("first", relative), digest("second", relative));
+    // The compiler writes an absolute path into its output as it is.
+    let absolute = "{checkout}/shared/src/lib.rs";
+    assert_ne!(digest("first", absolute), digest("second", absolute));
+}
+
+#[cfg(unix)]
+#[test]
 fn a_prediction_names_a_file_beside_the_workspace_by_its_place_in_the_checkout() {
     let home = tempfile::tempdir().unwrap();
     let home = home.path().canonicalize().unwrap();

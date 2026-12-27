@@ -1204,7 +1204,17 @@ impl RustcInvocation {
 
     /// Fingerprint the modeled invocation before dependency contents are known.
     pub fn invocation_digest(&self, context: &ActionContext) -> Result<CacheDigest, BypassReason> {
-        let descriptor = ActionBuilder::new(self, context.clone()).invocation_descriptor()?;
+        // Dep-info names a source the way the command line does, so the lookup
+        // has to spell one behind a link out of the workspace the same way.
+        let mut context = context.clone();
+        let sources = self
+            .required_inputs
+            .iter()
+            .filter(|path| path.is_relative());
+        context
+            .relative_inputs
+            .extend(sources.map(|path| normalize_components(&context.working_dir.join(path))));
+        let descriptor = ActionBuilder::new(self, context).invocation_descriptor()?;
         let bytes = canonical_json(&descriptor)
             .map_err(|error| BypassReason::Serialization(error.to_string()))?;
         Ok(CacheDigest::blake3(&bytes))
