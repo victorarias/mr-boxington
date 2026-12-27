@@ -440,6 +440,8 @@ they enter the key as text:
 - **Linux:** `-C link-arg=-Wl,--threads=<N>`, which limits how many threads
   lld, mold, or wild use. It is part of the key, so links with different
   counts are cached separately.
+- **Linux, programs:** `-C link-arg=-no-pie`, which gives the program a fixed
+  address.
 - **Windows MSVC:** `-C link-arg=/STACK:<size>` (or `/STACK:<reserve>,<commit>`)
   and `/Brepro`. A `rustflags` entry such as `-C link-arg=/STACK:8000000`
   reaches every proc macro, build script, and binary in a workspace, so

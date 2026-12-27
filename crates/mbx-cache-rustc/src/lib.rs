@@ -754,6 +754,13 @@ impl RustcInvocation {
         if !default_libraries {
             mode.push("-nodefaultlibs");
         }
+        // rustc puts link arguments after its own, and the driver follows the
+        // last word on this, so it is repeated here in the same order.
+        if self.arguments.iter().any(|argument| {
+            matches!(argument, Argument::Plain(value) if value == "--codegen=link-arg=-no-pie")
+        }) {
+            mode.push(NO_PIE_OPTION);
+        }
         mode
     }
 
@@ -2911,7 +2918,8 @@ impl Parser<'_> {
                 && !(name == "link-arg"
                     && (elf_keyword_is_modeled(link_output, value)
                         || linker_thread_count_is_modeled(link_output, value)
-                        || driver_prefix_is_modeled(link_output, value)))
+                        || driver_prefix_is_modeled(link_output, value)
+                        || no_pie_is_modeled(link_output, value)))
                 && !msvc_options_are_modeled(
                     link_output,
                     name,
@@ -3230,6 +3238,20 @@ fn driver_prefix_is_modeled(link_output: LinkOutput, value: &str) -> bool {
         && value
             .strip_prefix(DRIVER_PREFIX_OPTION)
             .is_some_and(|directory| directory.starts_with('/'))
+}
+
+/// The GCC and Clang option for a program that loads at a fixed address.
+const NO_PIE_OPTION: &str = "-no-pie";
+
+/// Whether this is `-no-pie` on a native Linux link of a program.
+///
+/// The option names no file. It does pick the startup object the driver adds,
+/// so [`RustcInvocation::native_link_mode`] carries it to the caller that asks
+/// the driver how it links. It stays in the key as text.
+fn no_pie_is_modeled(link_output: LinkOutput, value: &str) -> bool {
+    cfg!(target_os = "linux")
+        && link_output == LinkOutput::NativeExecutable
+        && value == NO_PIE_OPTION
 }
 
 /// `-C link-arg` / `-C link-args` values that `link.exe` and `lld-link` read
