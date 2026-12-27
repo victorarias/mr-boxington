@@ -12277,6 +12277,56 @@ fn a_dependent_is_not_restored_beside_a_proc_macro_with_another_crate_hash() {
     assert_eq!(compiled(&stats), 0, "{stats}");
 }
 
+/// A program whose build script links it with `-no-pie` is cached, and another
+/// checkout restores one that loads at a fixed address too.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_linked_without_pie_is_restored_in_another_checkout() {
+    let directory = tempfile::tempdir().unwrap();
+    let cache = directory.path().join("cache");
+    for checkout in ["first", "second"] {
+        let project = directory.path().join(checkout);
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        std::fs::write(
+            project.join("Cargo.toml"),
+            "[package]\nname = \"fixed\"\nversion = \"0.1.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            project.join("build.rs"),
+            "fn main() {\n    println!(\"cargo::rustc-link-arg-bins=-no-pie\");\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            project.join("src/main.rs"),
+            "fn main() {\n    println!(\"ok\");\n}\n",
+        )
+        .unwrap();
+        generate_lockfile(&project);
+        let targets = project.join("target");
+        let (stats, stderr) = cargo_with(
+            &project,
+            &cache,
+            &directory.path().join(format!("{checkout}.json")),
+            &["build", "--offline"],
+            &[("CARGO_TARGET_DIR", targets.to_str().unwrap())],
+        );
+        assert!(
+            stats["bypasses"].get("unmodeled-link-argument").is_none(),
+            "{checkout}: the link bypassed the cache: {stats}\n{stderr}"
+        );
+        if checkout == "second" {
+            assert!(
+                count(&stats, "hits") > 0 && count(&stats, "misses") == 0,
+                "the second checkout was not answered from the cache: {stats}"
+            );
+        }
+        let program = std::fs::read(targets.join("debug/fixed")).unwrap();
+        // The ELF type: 2 is a program with a fixed address, 3 one without.
+        assert_eq!(program[16], 2, "{checkout}");
+    }
+}
+
 /// A binary whose build script asks the MSVC linker to export symbols is
 /// cached with the import library and export file `link.exe` writes beside it,
 /// and a second checkout restores all three.

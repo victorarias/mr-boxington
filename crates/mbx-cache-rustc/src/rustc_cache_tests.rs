@@ -4522,6 +4522,50 @@ fn fuse_ld_is_modeled_for_native_links_only() {
     assert_eq!(invocation.fuse_ld(), Some("mold"));
 }
 
+/// `-no-pie` is keyed as written on a native Linux link of a program, and the
+/// driver is asked about a link with it. Any other link still bypasses.
+#[test]
+fn no_pie_is_modeled_for_native_linux_programs_only() {
+    let flag = "-Clink-arg=-no-pie";
+    for kind in ["--test", "--crate-type=bin"] {
+        let parsed = RustcInvocation::parse_with(
+            &args(&[kind, "--emit=dep-info,link", flag, "src/main.rs"]),
+            native_links(),
+        );
+        if cfg!(target_os = "linux") {
+            let parsed = parsed.unwrap();
+            assert!(
+                parsed
+                    .arguments
+                    .contains(&Argument::Plain("--codegen=link-arg=-no-pie".into()))
+            );
+            assert_eq!(
+                parsed.native_link_mode(false, true),
+                ["-pie", "-nodefaultlibs", "-no-pie"],
+                "{kind}"
+            );
+        } else {
+            assert!(parsed.is_err(), "{kind}");
+        }
+    }
+    for (kind, flag) in [
+        ("--crate-type=proc-macro", flag),
+        ("--crate-type=bin", "-Clink-args=-no-pie -Tlink.x"),
+        ("--crate-type=bin", "-Clink-arg=-no-pie=x"),
+    ] {
+        assert_eq!(
+            RustcInvocation::parse_with(
+                &args(&[kind, "--emit=dep-info,link", flag, "src/lib.rs"]),
+                native_links(),
+            ),
+            Err(BypassReason::UnmodeledLinkArgument(
+                flag.strip_prefix("-C").unwrap().into()
+            )),
+            "{kind} {flag}"
+        );
+    }
+}
+
 /// `-B<dir>` is keyed as written on a native Linux link and handed to the
 /// caller, which has to describe what the directory holds. Every other
 /// spelling and every other link still bypasses.
