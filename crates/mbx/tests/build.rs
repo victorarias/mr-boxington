@@ -3562,6 +3562,136 @@ fn returning_to_cached_content_restores_dependents_too() {
     );
 }
 
+/// The dep-info this checkout kept from the older commit does not name the file
+/// the newer one adds, and neither does the last prediction, which this
+/// checkout recorded itself. The list another checkout recorded still finds
+/// what that checkout stored.
+#[test]
+fn moving_to_a_commit_that_adds_a_file_restores_what_another_checkout_stored() {
+    moving_restores_what_another_checkout_stored(false);
+}
+
+/// Here the older lists name a file that is gone, so they key nothing at all.
+#[test]
+fn moving_to_a_commit_that_drops_a_file_restores_what_another_checkout_stored() {
+    moving_restores_what_another_checkout_stored(true);
+}
+
+fn moving_restores_what_another_checkout_stored(drops_a_file: bool) {
+    let store = tempfile::tempdir().unwrap();
+    let moved = tempfile::tempdir().unwrap();
+    let newer = tempfile::tempdir().unwrap();
+    let reports = tempfile::tempdir().unwrap();
+    let run = |project: &Path, name: &str| {
+        build(
+            project,
+            store.path(),
+            &reports.path().join(format!("{name}.json")),
+        )
+    };
+    let add_file = |project: &Path| {
+        std::fs::write(
+            project.join("base/src/added.rs"),
+            "pub const VALUE: u32 = 7;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            project.join("base/src/lib.rs"),
+            "mod added;\npub fn value() -> u32 { added::VALUE }\n",
+        )
+        .unwrap();
+    };
+
+    write_dependent_project(newer.path());
+    add_file(newer.path());
+    run(newer.path(), "newer");
+    write_dependent_project(moved.path());
+    let dropped = moved.path().join("base/src/dropped.rs");
+    if drops_a_file {
+        std::fs::write(&dropped, "pub const VALUE: u32 = 6;\n").unwrap();
+        std::fs::write(
+            moved.path().join("base/src/lib.rs"),
+            "mod dropped;\npub fn value() -> u32 { dropped::VALUE }\n",
+        )
+        .unwrap();
+    }
+    run(moved.path(), "older");
+
+    if drops_a_file {
+        std::fs::remove_file(&dropped).unwrap();
+    }
+    add_file(moved.path());
+    let report = run(moved.path(), "moved");
+    assert_eq!(
+        compiled_incrementally(&report),
+        0,
+        "the crate that gained a file and the crate above it are stored: {report}"
+    );
+    assert!(
+        report["hits"].as_u64().unwrap_or(0) >= 2,
+        "both crates should come from the cache: {report}"
+    );
+
+    std::fs::write(
+        moved.path().join("base/src/added.rs"),
+        "pub const VALUE: u32 = 8;\n",
+    )
+    .unwrap();
+    let edited = run(moved.path(), "edited");
+    assert_eq!(
+        edited["hits"].as_u64().unwrap_or(0),
+        0,
+        "a file with other content is compiled: {edited}"
+    );
+}
+
+/// The last build of the crate was of a commit without the file, so its
+/// prediction keys nothing the newer commit stored.
+#[test]
+fn a_new_checkout_restores_a_commit_other_than_the_last_one_built() {
+    let store = tempfile::tempdir().unwrap();
+    let older = tempfile::tempdir().unwrap();
+    let newer = tempfile::tempdir().unwrap();
+    let new = tempfile::tempdir().unwrap();
+    let reports = tempfile::tempdir().unwrap();
+    let run = |project: &Path, name: &str| {
+        build(
+            project,
+            store.path(),
+            &reports.path().join(format!("{name}.json")),
+        )
+    };
+    for project in [older.path(), newer.path(), new.path()] {
+        write_dependent_project(project);
+    }
+    for project in [newer.path(), new.path()] {
+        std::fs::write(project.join("README.md"), "the same text\n").unwrap();
+        std::fs::write(
+            project.join("base/src/lib.rs"),
+            "mod added;\npub fn value() -> u32 { added::VALUE }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            project.join("base/src/added.rs"),
+            "pub const VALUE: u32 = 7;\n",
+        )
+        .unwrap();
+    }
+
+    run(newer.path(), "newer");
+    run(older.path(), "older");
+    let report = run(new.path(), "new");
+    assert_eq!(
+        report["misses"].as_u64().unwrap_or(0),
+        0,
+        "both crates are stored: {report}"
+    );
+    assert!(
+        report["hits"].as_u64().unwrap_or(0) >= 2,
+        "both crates should come from the cache: {report}"
+    );
+}
+
 /// When a crate returns to the source its private state was compiled from,
 /// rustc links the metadata of that earlier compile as its output. With the old
 /// time, Cargo kept a dependent compiled against the version in between.

@@ -203,7 +203,7 @@ struct Compilation<'a> {
     /// (incremental identity, predictions, flights) avoid re-normalizing every
     /// `--extern` and required input path from scratch.
     invocation_digest: std::cell::OnceCell<CacheDigest>,
-    /// The action key of the last lookup that missed, for a workspace crate's
+    /// The action key of the first lookup that missed, for a workspace crate's
     /// flight; see [`join_flight`].
     missed: std::cell::RefCell<Option<CacheDigest>>,
 }
@@ -563,12 +563,18 @@ fn compile_cached(
         Some(std::mem::take(&mut learned))
     };
     let mut unshareable = false;
+    // The dep-info here lists what the last compile in this checkout read. A
+    // commit that adds a file or drops one makes that list wrong, and a miss
+    // under it says nothing about a result another checkout stored.
+    let mut listed_input_vanished = false;
     if !private_inputs
         && !learned.engaged()
         && outputs.dep_info.is_file()
         && let Ok((candidates, discovered)) =
-            action_from_current_dep_info(&compilation, &outputs.dep_info)
-                .inspect_err(|error| unshareable = is_unshareable_search_path(error))
+            action_from_current_dep_info(&compilation, &outputs.dep_info).inspect_err(|error| {
+                unshareable = is_unshareable_search_path(error);
+                listed_input_vanished = is_missing_compiler_input(error);
+            })
     {
         current_diagnostic = candidates
             .ordered()
@@ -661,7 +667,8 @@ fn compile_cached(
     }
     let mut prediction_missing = private_inputs;
     let mut prediction_error = false;
-    if !private_inputs && !learned.engaged() && !action_lookup_attempted {
+    let dep_info_failed = listed_input_vanished || compilation.missed.borrow().is_some();
+    if !private_inputs && (dep_info_failed || (!learned.engaged() && !action_lookup_attempted)) {
         match restore_predicted_result(
             &compilation,
             &outputs,
@@ -4137,13 +4144,13 @@ fn restore_predicted_result(
     let invocation_digest = compilation.invocation_digest_with(&context)?;
     let task = prediction_task(&invocation_digest);
     let responses = session::request_agent(&[AgentRequest::FindActionPrediction {
-        task,
+        task: task.clone(),
         invocation: invocation_digest.clone(),
     }])?;
     let Some(response) = responses.into_iter().next() else {
         bail!("cache agent did not return an action prediction response");
     };
-    let prediction = match response {
+    let last = match response {
         AgentResponse::ActionPrediction {
             prediction: Some(prediction),
         } => prediction,
@@ -4157,26 +4164,106 @@ fn restore_predicted_result(
         AgentResponse::Error { message } => bail!(message),
         _ => bail!("cache agent returned an unexpected action prediction response"),
     };
-    if prediction.adapter != "rustc" || prediction.invocation != invocation_digest {
+    if last.adapter != "rustc" || last.invocation != invocation_digest {
         bail!("cache agent returned an incompatible rustc action prediction");
     }
-    restore_prediction_payload(
-        compilation,
-        outputs,
-        context,
-        &invocation_digest,
-        &prediction.payload,
-        // A manifest prediction intentionally survives source changes: its
-        // payload is rehashed to derive the action for the current inputs.
-        // Only a completed remote promise must still name the exact action it
-        // promised before any of that action's outputs may be materialized.
-        None,
-        restore_outputs,
-        action_lookup_attempted,
-        learned_enabled,
-        learned,
-        diagnostic,
-    )
+    let mut restore = |payload: &str, diagnostic| {
+        restore_prediction_payload(
+            compilation,
+            outputs,
+            context.clone(),
+            &invocation_digest,
+            payload,
+            // A manifest prediction intentionally survives source changes: its
+            // payload is rehashed to derive the action for the current inputs.
+            // Only a completed remote promise must still name the exact action it
+            // promised before any of that action's outputs may be materialized.
+            None,
+            restore_outputs,
+            action_lookup_attempted,
+            learned_enabled,
+            learned,
+            diagnostic,
+        )
+    };
+    let restored = restore(&last.payload, diagnostic);
+    if matches!(restored, Ok(Some(_))) || !session::workspace::compiling_member() {
+        return restored;
+    }
+    // The last build of this crate may have been of a commit with other files.
+    for payload in other_input_lists(&task, &invocation_digest, &last.payload) {
+        match restore(&payload, None) {
+            Ok(None) => {}
+            Err(error) if is_missing_compiler_input(&error) => {}
+            other => return other,
+        }
+    }
+    restored
+}
+
+/// How many input lists a workspace crate is remembered by, beside the one its
+/// last build recorded.
+///
+/// Checkouts of different commits share one prediction for a crate, and the
+/// last build replaces it. A commit that adds or drops a file then leaves the
+/// others with a list that keys nothing they stored. attn's daemon changes the
+/// list of one of its 25 crates about 15 times a day (2026-12-27).
+const INPUT_LISTS: u8 = 16;
+
+/// Where the prediction with this input list is kept, beside the last one.
+fn input_list_slot(invocation: &CacheDigest, slot: u8) -> CacheDigest {
+    CacheDigest::blake3(format!("{}\0input-list\0{slot}", invocation.key()).as_bytes())
+}
+
+/// What a payload says a compilation read, without what it says of its time.
+fn input_list(payload: &str) -> Option<(Vec<String>, Vec<String>)> {
+    let prediction: RustcInputPrediction = serde_json::from_str(payload).ok()?;
+    Some((prediction.inputs, prediction.environment))
+}
+
+/// The remembered predictions of this crate, by slot.
+fn input_lists(task: &str, invocation: &CacheDigest) -> Vec<Option<String>> {
+    let requests = (0..INPUT_LISTS)
+        .map(|slot| AgentRequest::FindActionPrediction {
+            task: task.to_owned(),
+            invocation: input_list_slot(invocation, slot),
+        })
+        .collect::<Vec<_>>();
+    session::request_agent(&requests)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|response| match response {
+            AgentResponse::ActionPrediction {
+                prediction: Some(prediction),
+            } if prediction.adapter == "rustc" => Some(prediction.payload),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The remembered predictions whose input list is not the last one's.
+fn other_input_lists(task: &str, invocation: &CacheDigest, last: &str) -> Vec<String> {
+    let last = input_list(last);
+    input_lists(task, invocation)
+        .into_iter()
+        .flatten()
+        .filter(|payload| input_list(payload) != last)
+        .collect()
+}
+
+/// The slot to keep this payload in: the one with the same input list, else a
+/// free one, else one the list itself picks.
+fn slot_for_input_list(task: &str, invocation: &CacheDigest, payload: &str) -> u8 {
+    let list = input_list(payload);
+    let kept = input_lists(task, invocation);
+    kept.iter()
+        .position(|kept| kept.as_deref().is_some_and(|kept| input_list(kept) == list))
+        .or_else(|| kept.iter().position(Option::is_none))
+        .and_then(|slot| u8::try_from(slot).ok())
+        .unwrap_or_else(|| {
+            let digest = CacheDigest::blake3(format!("{list:?}").as_bytes());
+            digest.hash.bytes().fold(0, u8::wrapping_add) % INPUT_LISTS
+        })
 }
 
 /// Rebuild the action key from one prediction payload and restore through it.
@@ -4286,7 +4373,8 @@ fn restore_prediction_payload(
         None => {
             compilation
                 .missed
-                .replace(Some(candidates.publishable().digest.clone()));
+                .borrow_mut()
+                .get_or_insert_with(|| candidates.publishable().digest.clone());
             // A plan an earlier lookup already made carries this checkout's
             // churn record; replacing it would only repeat the work.
             if learned.record.is_none() {
@@ -5236,7 +5324,22 @@ fn record_prediction_value(
     let crate_name = compilation.invocation.crate_name();
     let result = (|| {
         let task = prediction_task(&invocation);
-        let responses = session::request_agent(&[AgentRequest::RecordActionPrediction {
+        let mut requests = Vec::new();
+        if session::workspace::compiling_member() {
+            requests.push(AgentRequest::RecordActionPrediction {
+                task: task.clone(),
+                prediction: ActionPrediction {
+                    invocation: input_list_slot(
+                        &invocation,
+                        slot_for_input_list(&task, &invocation, &payload),
+                    ),
+                    action: action.clone(),
+                    adapter: "rustc".into(),
+                    payload: payload.clone(),
+                },
+            });
+        }
+        requests.push(AgentRequest::RecordActionPrediction {
             task,
             prediction: ActionPrediction {
                 invocation,
@@ -5244,8 +5347,9 @@ fn record_prediction_value(
                 adapter: "rustc".into(),
                 payload,
             },
-        }])?;
-        match responses.into_iter().next() {
+        });
+        let responses = session::request_agent(&requests)?;
+        match responses.into_iter().last() {
             Some(AgentResponse::ActionPredictionRecorded) => {
                 // Only once the agent took the prediction: a compiler record
                 // says a prediction of this kind was recorded with it.
