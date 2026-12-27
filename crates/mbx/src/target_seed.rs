@@ -69,12 +69,11 @@ pub(crate) fn record_path_settings(view: &Path, settings: &str) {
     let path = view.join(PATH_SETTINGS);
     let recorded = match std::fs::read_to_string(&path) {
         Ok(recorded) if recorded == settings => return,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            if std::fs::read_dir(view).is_ok_and(|mut entries| entries.next().is_none()) {
-                settings
-            } else {
-                "mixed\n"
-            }
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && std::fs::read_dir(view).is_ok_and(|mut entries| entries.next().is_none()) =>
+        {
+            settings
         }
         _ => "mixed\n",
     };
