@@ -966,8 +966,8 @@ through the `cc` crate). With `cl.exe`, mbx adds `/pathmap:<root>=${workspace}`,
 which also rewrites `__FILE__`, so a failed `assert` prints `${workspace}\...`
 instead of the real path; this keeps the object, and the lambda names `cl.exe`
 derives from source paths, identical in every checkout. With GCC and Clang, mbx
-adds `-fdebug-prefix-map`, which does not touch `__FILE__`: debug information
-is shared, but an object that expands `__FILE__` stays tied to its checkout.
+adds `-ffile-prefix-map`, which rewrites `__FILE__` in the same way. It needs
+GCC 8 or Clang 10.
 
 The root map also covers a build script's `OUT_DIR` when it lies under the
 workspace, even with [`share_out_dir`](/configuration#share-out-dir) off: debug
