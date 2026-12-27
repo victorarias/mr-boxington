@@ -727,8 +727,10 @@ fn ordered_with_workspace_root(
 /// changing what a program says at runtime is not this cache's business.
 ///
 /// With `share_workspace_root` the workspace root is mapped too, so objects
-/// built from two checkouts of one commit match. `cl.exe`'s `/pathmap` also
-/// rewrites `__FILE__` there; that is the cost of the setting.
+/// built from two checkouts of one commit match. `__FILE__` is then rewritten
+/// as well, by `-ffile-prefix-map` or `cl.exe`'s `/pathmap`: one `assert` in
+/// a generated source would otherwise tie the object, and every crate above
+/// it, to its checkout. That is the cost of the setting.
 struct Portable {
     /// Flags appended to the real compiler invocation, one per value.
     arguments: Vec<OsString>,
@@ -813,6 +815,8 @@ impl Portable {
             };
             let mut flag = OsString::from(if family.is_msvc() {
                 "/pathmap:"
+            } else if session::share_workspace_root_requested() {
+                "-ffile-prefix-map="
             } else {
                 "-fdebug-prefix-map="
             });

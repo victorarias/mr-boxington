@@ -7297,6 +7297,63 @@ fn mapping_the_workspace_root_keeps_the_dependents_of_an_out_dir_reader_sharing(
     );
 }
 
+/// A C source in `OUT_DIR` that expands `__FILE__`, as `assert` does, would tie
+/// its object and every crate above it to the checkout. Mapping the workspace
+/// root covers that text too; without the setting the program keeps its path.
+#[cfg(unix)]
+#[test]
+fn mapping_the_workspace_root_shares_an_object_that_expands_file() {
+    if !has_c_compiler() {
+        return;
+    }
+    for mapped in ["1", "0"] {
+        let directory = tempfile::tempdir().unwrap();
+        let store = directory.path().join("store");
+        let mut objects = Vec::new();
+        for checkout in ["first", "second"] {
+            let project = directory.path().join(checkout);
+            write_warning_project(&project);
+            let script = std::fs::read_to_string(project.join("build.rs")).unwrap();
+            let script = script.replace(
+                "int value(void) {",
+                "const char *file(void) { return __FILE__; } int value(void) {",
+            );
+            assert!(script.contains("__FILE__"));
+            std::fs::write(project.join("build.rs"), script).unwrap();
+            let targets = project.join("target");
+            build_with(
+                &project,
+                &store,
+                &directory.path().join(format!("{checkout}.json")),
+                &[
+                    ("MBX_SHARE_WORKSPACE_ROOT", mapped),
+                    ("MBX_BUILD_SCRIPT_EXECUTION", "0"),
+                    ("CARGO_TARGET_DIR", targets.to_str().unwrap()),
+                ],
+            );
+            let object = find_files(&targets, |path| path.ends_with("gen.o"))
+                .pop()
+                .expect("the build script writes gen.o");
+            let bytes = std::fs::read(object).unwrap();
+            let own = project.to_str().unwrap().as_bytes();
+            assert_eq!(
+                bytes.windows(own.len()).any(|window| window == own),
+                mapped == "0",
+                "share_workspace_root={mapped}, {checkout}"
+            );
+            objects.push(bytes);
+        }
+        let outcomes = second_build_outcomes(&store);
+        let expected = if mapped == "1" { "hit" } else { "miss" };
+        assert_eq!(
+            outcomes.get("cc:gen.c").map(String::as_str),
+            Some(expected),
+            "share_workspace_root={mapped}: {outcomes:?}"
+        );
+        assert_eq!(objects[0] == objects[1], mapped == "1");
+    }
+}
+
 /// What the second checkout's build recorded for each crate it compiled.
 ///
 /// A stream is named for the millisecond its build started, so sorting the
