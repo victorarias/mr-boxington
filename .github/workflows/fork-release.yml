@@ -51,6 +51,8 @@ jobs:
             cargo test --locked --package mbx --test build -- --exact "$name" | tee test.log
             grep -q "1 passed" test.log
           done
+          cargo test --locked --package mbx-cache-rustc --lib -- --exact tests::checkouts_look_a_crate_behind_a_link_out_of_the_workspace_up_alike | tee test.log
+          grep -q "1 passed" test.log
       - name: Test links without PIE
         if: runner.os == 'Linux'
         run: |
