@@ -47,6 +47,9 @@ jobs:
             returning_to_privately_compiled_content_rebuilds_dependents \
             mapping_the_workspace_root_shares_an_object_that_expands_file \
             a_file_beside_the_workspace_is_the_one_of_its_own_checkout \
+            moving_to_a_commit_that_adds_a_file_restores_what_another_checkout_stored \
+            moving_to_a_commit_that_drops_a_file_restores_what_another_checkout_stored \
+            a_new_checkout_restores_a_commit_other_than_the_last_one_built \
             target_views::a_new_checkout_copies_units_only_from_one_with_its_path_settings; do
             cargo test --locked --package mbx --test build -- --exact "$name" | tee test.log
             grep -q "1 passed" test.log
