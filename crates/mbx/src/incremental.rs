@@ -1910,6 +1910,43 @@ pub(crate) fn holds_finished_session(unit: &Path) -> bool {
     })
 }
 
+/// Give the metadata saved in a unit's finished sessions the current time.
+///
+/// When nothing in a crate changed since the session, rustc links the saved
+/// `metadata.rmeta` as its output, and the link keeps the time of the compile
+/// that wrote it. If another version of the crate was built or restored in
+/// between, Cargo finds the output older than the crates compiled against that
+/// version and leaves them alone, although they no longer match.
+///
+/// This runs before the compiler starts, so the time is never later than that
+/// of a dependent Cargo starts once the metadata is there.
+pub(crate) fn renew_metadata_times(unit: &Path) {
+    let Ok(crates) = std::fs::read_dir(unit) else {
+        return;
+    };
+    for krate in crates.flatten() {
+        let Ok(sessions) = std::fs::read_dir(krate.path()) else {
+            continue;
+        };
+        for session in sessions.flatten() {
+            if session_lock_name(&session.file_name()).is_none()
+                || is_unfinished_session(&session.file_name())
+            {
+                continue;
+            }
+            let metadata = session.path().join("metadata.rmeta");
+            if metadata.is_file()
+                && let Err(error) = crate::materialize::set_modified_now(&metadata)
+            {
+                crate::session::report_shim_warning(&format!(
+                    "{} keeps its old time, so crates that depend on it may not be built again: {error:#}",
+                    metadata.display()
+                ));
+            }
+        }
+    }
+}
+
 /// The name of the lock file rustc keeps beside a session: the session's name
 /// up to its third `-`, `s-<time>-<random>.lock`, the same before and after
 /// rustc finishes the session.

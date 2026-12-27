@@ -2690,6 +2690,7 @@ pub(crate) fn state_at_launch(
         return planned;
     };
     if incremental::holds_finished_session(directory) {
+        incremental::renew_metadata_times(directory);
         return Some(
             planned
                 .filter(|state| state.source != "cold")

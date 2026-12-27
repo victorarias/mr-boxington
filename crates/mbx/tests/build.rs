@@ -3562,6 +3562,72 @@ fn returning_to_cached_content_restores_dependents_too() {
     );
 }
 
+/// When a crate returns to the source its private state was compiled from,
+/// rustc links the metadata of that earlier compile as its output. With the old
+/// time, Cargo kept a dependent compiled against the version in between.
+#[test]
+fn returning_to_privately_compiled_content_rebuilds_dependents() {
+    let store = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let reports = tempfile::tempdir().unwrap();
+    write_dependent_project(project.path());
+    std::fs::create_dir_all(project.path().join("app/src")).unwrap();
+    std::fs::write(
+        project.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"base\", \"above\", \"app\"]\nresolver = \"2\"\n",
+    )
+    .unwrap();
+    // Only through `above`: a direct dependency on `base` would make the
+    // compiler notice that the two do not match.
+    std::fs::write(
+        project.path().join("app/Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nabove = { path = \"../above\" }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.path().join("app/src/main.rs"),
+        "fn main() { print!(\"{}\", above::doubled()); }\n",
+    )
+    .unwrap();
+    generate_lockfile(project.path());
+    let edit = |revision: u32| {
+        std::fs::write(
+            project.path().join("base/src/lib.rs"),
+            format!("pub fn value() -> u32 {{ {revision} }}\n"),
+        )
+        .unwrap();
+    };
+    let report = reports.path().join("report.json");
+    let run =
+        |arguments: &[&str]| cargo_with(project.path(), store.path(), &report, arguments, &[]).0;
+    let all = ["build", "--offline"];
+
+    edit(1);
+    run(&all);
+    edit(7);
+    let edited = run(&all);
+    assert!(
+        compiled_incrementally(&edited) > 0,
+        "the edit should compile with private state: {edited}"
+    );
+    edit(1);
+    let restored = run(&all);
+    assert!(
+        count(&restored, "hits") > 0,
+        "the first version should come from the cache: {restored}"
+    );
+    edit(7);
+    run(&["build", "--offline", "-p", "base"]);
+    run(&all);
+
+    let program = project
+        .path()
+        .join("target/debug")
+        .join(format!("app{}", std::env::consts::EXE_SUFFIX));
+    let output = Command::new(program).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "14");
+}
+
 /// A compilation that failed left nothing behind to compare against, so the
 /// retry that follows -- with nothing edited in between -- must not read as a
 /// crate that had settled and drop it back to compiling from scratch.
