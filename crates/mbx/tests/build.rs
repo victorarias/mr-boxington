@@ -9687,6 +9687,58 @@ mod target_views {
         }
     }
 
+    /// A unit that names its checkout keeps what depends on it from the cache,
+    /// so a checkout that shares paths copies none of them.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_checkout_copies_units_only_from_one_with_its_path_settings() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = |name: &str| {
+            let folder = directory.path().join(name);
+            std::fs::create_dir(&folder).unwrap();
+            folder
+        };
+        let (store, repository, cargo_home) =
+            (folder("store"), folder("repository"), folder("cargo"));
+        write_seeded_dependency(&repository);
+        let home = cargo_home.to_str().unwrap();
+        let mut copied = Vec::new();
+        for (name, shared) in [("own", "0"), ("shared", "1"), ("another", "0")] {
+            let checkout = folder(name);
+            write_git_dependent_project(&checkout, &repository);
+            let status = Command::new(cargo())
+                .current_dir(&checkout)
+                .args(["generate-lockfile"])
+                .env("CARGO_HOME", home)
+                .status()
+                .expect("cargo should run");
+            assert!(status.success(), "the fixture should resolve");
+            let (_, stderr) = build_with(
+                &checkout,
+                &store,
+                &directory.path().join(format!("{name}.json")),
+                &[
+                    ("MBX_TARGET_VIEWS", "1"),
+                    ("CARGO_HOME", home),
+                    ("MBX_SHARE_OUT_DIR", shared),
+                ],
+            );
+            copied.push(stderr.contains("registry build units from"));
+            if name == "own"
+                && !managed(&checkout)
+                    .join("debug/build/seeded-dep")
+                    .read_dir()
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .any(|unit| unit.path().join("fingerprint").is_dir())
+            {
+                return;
+            }
+        }
+        assert_eq!(copied, [false, false, true]);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_new_checkout_starts_with_another_checkouts_registry_units() {

@@ -50,6 +50,39 @@ pub(crate) struct SeedOutcome {
     pub donor: Option<PathBuf>,
 }
 
+/// The file that says, in a managed target directory, with which path settings
+/// its units were built.
+const PATH_SETTINGS: &str = ".mbx-path-settings";
+
+/// The settings that decide how a unit names its checkout: by placeholders, or
+/// by the checkout's own path.
+pub(crate) fn path_settings(share_out_dir: bool, share_workspace_root: bool) -> String {
+    format!("share_out_dir={share_out_dir} share_workspace_root={share_workspace_root}\n")
+}
+
+/// Record in `view` that a build with `settings` writes its units.
+///
+/// Call it before the build writes there. Once a directory has held units that
+/// were built with other settings, or with ones nobody recorded, it says so
+/// until it is emptied.
+pub(crate) fn record_path_settings(view: &Path, settings: &str) {
+    let path = view.join(PATH_SETTINGS);
+    let recorded = match std::fs::read_to_string(&path) {
+        Ok(recorded) if recorded == settings => return,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if std::fs::read_dir(view).is_ok_and(|mut entries| entries.next().is_none()) {
+                settings
+            } else {
+                "mixed\n"
+            }
+        }
+        _ => "mixed\n",
+    };
+    if let Err(error) = crate::util::write_advisory(&path, recorded.as_bytes()) {
+        log::debug!("could not record the path settings: {error}");
+    }
+}
+
 /// A target directory units may be copied from.
 #[derive(Debug, Clone)]
 pub(crate) struct Donor {
@@ -61,6 +94,16 @@ pub(crate) struct Donor {
 }
 
 impl Donor {
+    /// Whether every unit here was built with `settings`.
+    ///
+    /// Cargo takes a copied unit as fresh whatever paths it holds. One that
+    /// names the donor has other bytes than the unit this checkout would
+    /// restore, so nothing above it is found in the shared cache.
+    pub(crate) fn built_with(&self, settings: &str) -> bool {
+        std::fs::read_to_string(self.directory.join(PATH_SETTINGS))
+            .is_ok_and(|recorded| recorded == settings)
+    }
+
     /// Every path that reaches the donor's files. Cargo writes through the
     /// checkout's `target` link, so paths it records spell the target
     /// directory as `<checkout>/target` rather than the managed directory,

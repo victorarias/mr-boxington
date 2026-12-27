@@ -47,6 +47,30 @@ source = "git+https://example.com/shared?rev=abc#abc"
 "#;
 
 #[test]
+fn a_directory_that_held_units_of_other_path_settings_is_no_donor_until_it_is_emptied() {
+    let directory = tempfile::tempdir().unwrap();
+    let (shared, own) = (path_settings(true, true), path_settings(false, false));
+    let there = donor(directory.path());
+    record_path_settings(directory.path(), &shared);
+    assert!(there.built_with(&shared) && !there.built_with(&own));
+    std::fs::create_dir(directory.path().join("debug")).unwrap();
+    record_path_settings(directory.path(), &shared);
+    assert!(there.built_with(&shared));
+    for settings in [&own, &shared] {
+        record_path_settings(directory.path(), settings);
+        assert!(!there.built_with(&shared) && !there.built_with(&own));
+    }
+
+    std::fs::remove_file(directory.path().join(PATH_SETTINGS)).unwrap();
+    record_path_settings(directory.path(), &shared);
+    assert!(!there.built_with(&shared));
+    std::fs::remove_file(directory.path().join(PATH_SETTINGS)).unwrap();
+    std::fs::remove_dir(directory.path().join("debug")).unwrap();
+    record_path_settings(directory.path(), &own);
+    assert!(there.built_with(&own));
+}
+
+#[test]
 fn registry_packages_leave_out_every_name_a_path_package_uses() {
     assert_eq!(
         registry_packages(LOCKFILE),

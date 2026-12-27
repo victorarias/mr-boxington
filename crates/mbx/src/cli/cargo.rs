@@ -532,6 +532,10 @@ fn cargo_with_settings_bypass_log_and_roots(
                 &crate::target_seed::profile_directories(&expanded),
             );
         }
+        crate::target_seed::record_path_settings(
+            &view,
+            &crate::target_seed::path_settings(config.share_out_dir, config.share_workspace_root),
+        );
         if config.target.seed {
             seed_target_view(
                 config,
@@ -1337,6 +1341,16 @@ fn seed_units(
     profiles: &[PathBuf],
     donors: &[crate::target_seed::Donor],
 ) -> Option<PathBuf> {
+    let settings =
+        crate::target_seed::path_settings(config.share_out_dir, config.share_workspace_root);
+    let donors = donors
+        .iter()
+        .filter(|donor| donor.built_with(&settings))
+        .cloned()
+        .collect::<Vec<_>>();
+    if donors.is_empty() {
+        return None;
+    }
     let lockfile = std::fs::read_to_string(workspace_root.join("Cargo.lock")).ok()?;
     let packages = crate::target_seed::registry_packages(&lockfile);
     if packages.is_empty() {
@@ -1364,7 +1378,7 @@ fn seed_units(
     }
     let dates =
         crate::target_seed::DatePolicy::detect(&config.ar_determinism, workspace_root, arguments);
-    let outcome = crate::target_seed::seed(view, lane, profiles, &packages, donors, dates);
+    let outcome = crate::target_seed::seed(view, lane, profiles, &packages, &donors, dates);
     if let Some(donor) = &outcome.donor {
         crate::session::note(&format!(
             "mbx[target]: copied {} registry build units from {}",
