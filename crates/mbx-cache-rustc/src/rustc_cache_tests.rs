@@ -175,6 +175,7 @@ fn context(inputs: &[(&str, &str)]) -> ActionContext {
         ],
         environment: BTreeMap::from([("CARGO_PKG_VERSION".into(), Some("1.0.0".into()))]),
         portable_environment: BTreeSet::new(),
+        relative_inputs: BTreeSet::new(),
         inputs: inputs
             .iter()
             .map(|(path, contents)| ActionInput {
@@ -1683,6 +1684,7 @@ fn predicts_inputs_without_reusing_stale_contents() {
         path_mappings: vec![PathMapping::new(&workspace, "workspace")],
         environment: BTreeMap::new(),
         portable_environment: BTreeSet::new(),
+        relative_inputs: BTreeSet::new(),
         inputs: Vec::new(),
     };
     let dep_info = RustcDepInfo {
@@ -2611,6 +2613,91 @@ fn nix_sysroots_are_keyed_by_their_full_store_paths() {
             key(&invalid),
             Err(BypassReason::UnmappedAbsolutePath(invalid))
         );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_prediction_names_a_file_beside_the_workspace_by_its_place_in_the_checkout() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    let mut shared = Vec::new();
+    for (checkout, table) in [("first", "table"), ("deeper/second", "other")] {
+        let workspace = home.join(checkout).join("workspace");
+        std::fs::create_dir_all(workspace.join("src")).unwrap();
+        std::fs::create_dir_all(workspace.join("../data")).unwrap();
+        std::fs::write(workspace.join("src/lib.rs"), "source").unwrap();
+        std::fs::write(workspace.join("../data/table.txt"), table).unwrap();
+        std::fs::write(home.join("literal.txt"), "literal").unwrap();
+        shared.push(workspace);
+    }
+    let mappings = |workspace: &Path| {
+        vec![
+            PathMapping::new(workspace, "workspace"),
+            PathMapping::new(&home, "home"),
+        ]
+    };
+    let invocation = RustcInvocation::parse(&args(&[
+        "--crate-name=reader",
+        "--crate-type=lib",
+        "--emit=dep-info,metadata,link",
+        "src/lib.rs",
+    ]))
+    .unwrap();
+    let dep_info = RustcDepInfo {
+        files: ["src/lib.rs".into(), "src/../../data/table.txt".into()]
+            .into_iter()
+            .chain([home.join("literal.txt")])
+            .collect(),
+        environment: BTreeMap::new(),
+    };
+    let first = ActionContext {
+        working_dir: shared[0].clone(),
+        path_mappings: mappings(&shared[0]),
+        ..context(&[])
+    };
+    let discovered = invocation.discover_inputs(&dep_info, &shared[0]).unwrap();
+    let mut prediction = invocation.prediction(&first, &discovered).unwrap();
+    assert_eq!(
+        prediction.inputs,
+        [
+            "${home}/literal.txt",
+            "${workspace}/../data/table.txt",
+            "${workspace}/src/lib.rs",
+        ]
+    );
+    let read = |prediction: &RustcInputPrediction| {
+        prediction.discover(
+            &shared[1],
+            &mappings(&shared[1]),
+            &mbx_cache_core::NoFileDigestCache,
+        )
+    };
+    let own = shared[1].parent().unwrap().join("data/table.txt");
+    let second = read(&prediction).unwrap();
+    assert!(second.inputs.iter().any(|input| input.path == own));
+    // Read from a prediction, the file keeps the spelling a compilation gives
+    // it, so both ways to a key agree.
+    let second_context = ActionContext {
+        working_dir: shared[1].clone(),
+        path_mappings: mappings(&shared[1]),
+        ..context(&[])
+    };
+    assert_eq!(
+        invocation
+            .prediction(&second_context, &second)
+            .unwrap()
+            .inputs,
+        prediction.inputs
+    );
+    prediction.inputs[1] = "${home}/first/data/table.txt".into();
+    prediction.version = 6;
+    assert_eq!(
+        read(&prediction).unwrap_err(),
+        BypassReason::OutdatedPrediction
+    );
+    for outside in ["${workspace}/../../../../etc", "${workspace}/../data/../x"] {
+        assert!(denormalize_path(outside, &mappings(&shared[0]), NIX_STORE_ROOT).is_err());
     }
 }
 

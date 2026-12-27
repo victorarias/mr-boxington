@@ -151,6 +151,8 @@ pub struct DiscoveredInputs {
     /// What collecting native inputs traversed. Its timestamps guard changes
     /// made during compilation that leave only old files behind.
     native_walk: NativeWalk,
+    /// The inputs named relative to the working directory.
+    pub(super) relative: BTreeSet<PathBuf>,
 }
 
 /// The directories and traversed symlink aliases a native search scan depended on.
@@ -443,6 +445,7 @@ impl DiscoveredInputs {
             identities,
             native_only: BTreeSet::new(),
             native_walk: NativeWalk::default(),
+            relative: BTreeSet::new(),
         })
     }
 
@@ -454,6 +457,13 @@ impl DiscoveredInputs {
 
     pub(super) fn with_native_walk(mut self, walk: NativeWalk) -> Self {
         self.native_walk = walk;
+        self
+    }
+
+    /// Mark the inputs that dep-info or a prediction named relative to the
+    /// working directory.
+    pub(super) fn with_relative(mut self, relative: BTreeSet<PathBuf>) -> Self {
+        self.relative = relative;
         self
     }
 
@@ -629,6 +639,7 @@ impl DiscoveredInputs {
         }
         context.environment.extend(self.environment);
         context.inputs.extend(self.inputs);
+        context.relative_inputs.extend(self.relative);
         Ok(())
     }
 }
@@ -758,6 +769,12 @@ impl RustcInvocation {
         // library resolved from that directory, which belongs in a shared key
         // but is no more a source than the directory around it.
         let sources = dep_info.files.iter().map(absolute).collect::<BTreeSet<_>>();
+        let relative = dep_info
+            .files
+            .iter()
+            .filter(|path| path.is_relative())
+            .map(absolute)
+            .collect();
         let mut paths = sources.clone();
         paths.extend(self.required_inputs.iter().map(absolute));
         let admitted_roots = match discovery {
@@ -823,7 +840,8 @@ impl RustcInvocation {
             &mut prefetched_metadata,
         )?
         .with_native_only(native_only)
-        .with_native_walk(native_walk))
+        .with_native_walk(native_walk)
+        .with_relative(relative))
     }
 }
 
@@ -2146,6 +2164,7 @@ mod tests {
             environment: BTreeMap::new(),
             portable_environment: BTreeSet::new(),
             inputs: Vec::new(),
+            relative_inputs: BTreeSet::new(),
         }
     }
 
@@ -2359,6 +2378,7 @@ mod tests {
             environment: BTreeMap::new(),
             portable_environment: BTreeSet::new(),
             inputs: Vec::new(),
+            relative_inputs: BTreeSet::new(),
         };
         discovered.clone().apply_to(&mut context).unwrap();
         let action = invocation.action(context).unwrap();

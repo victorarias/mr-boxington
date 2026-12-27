@@ -3523,7 +3523,9 @@ mod tests {
                 mbx_cache_cc::PREDICTION_VERSION,
                 PREDICTION_VERSION,
             ),
-            (2, 6, 2, 6),
+            // This fork's rustc payload is version 7. The generation stays,
+            // because only this fork reads the stores it writes.
+            (2, 7, 2, 6),
             "(manifest generation, rustc, cc, build-script)"
         );
     }

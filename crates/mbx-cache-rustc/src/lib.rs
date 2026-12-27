@@ -140,7 +140,10 @@ const PREFETCH_GROUP_CODEGEN_OPTIONS: &[&str] = &[
 const PREFETCH_GROUP_LEN: usize = 16;
 
 /// The rustc prediction schema this release records.
-pub const PREDICTION_VERSION: u8 = 6;
+///
+/// Before version 7, a file outside the workspace that the compiler named
+/// relative to its working directory was recorded by its full path.
+pub const PREDICTION_VERSION: u8 = 7;
 
 const SUPPORTED_CODEGEN_OPTIONS: &[&str] = &[
     "codegen-units",
@@ -416,6 +419,9 @@ pub enum BypassReason {
     /// The stored prediction uses an unsupported version or exceeds limits.
     #[error("rustc action prediction is unsupported")]
     UnsupportedPrediction,
+    /// The stored prediction names a file of the checkout that recorded it.
+    #[error("rustc action prediction names a file of the checkout that recorded it")]
+    OutdatedPrediction,
     /// A normalized predicted path cannot be mapped back to the host.
     #[error("rustc action prediction contains an invalid input path: {0}")]
     InvalidPredictedInput(String),
@@ -1211,6 +1217,10 @@ impl RustcInvocation {
         context: &ActionContext,
         discovered: &DiscoveredInputs,
     ) -> Result<RustcInputPrediction, BypassReason> {
+        let mut context = context.clone();
+        context
+            .relative_inputs
+            .extend(discovered.relative.iter().cloned());
         let builder = ActionBuilder::new(self, context.clone());
         builder.validate_mappings()?;
         let mut native_directories = BTreeSet::new();
@@ -1417,6 +1427,9 @@ pub struct ActionContext {
     pub portable_environment: BTreeSet<String>,
     /// Complete set of direct and discovered file inputs.
     pub inputs: Vec<ActionInput>,
+    /// The inputs the compiler named relative to its working directory. In
+    /// another checkout the same compilation reads that checkout's own file.
+    pub relative_inputs: BTreeSet<PathBuf>,
 }
 
 /// What produced a linked native program, beyond the compiler itself.
@@ -1613,8 +1626,10 @@ impl RustcInputPrediction {
         if self.inputs.len() > MAX_PREDICTED_INPUTS || self.environment.len() > 4 * 1024 {
             return Err(BypassReason::UnsupportedPrediction);
         }
+        let checkout = checkout_mapping(path_mappings, working_dir);
         let mut paths = BTreeSet::new();
         let mut named = BTreeSet::new();
+        let mut relative = BTreeSet::new();
         let admitted_roots = dep_info::native_input_roots(working_dir, path_mappings);
         let mut native_bytes = 0_u64;
         let mut counted = BTreeSet::new();
@@ -1639,6 +1654,15 @@ impl RustcInputPrediction {
                     &mut prefetched_metadata,
                 )?);
             } else {
+                let mapping = named_mapping(path, path_mappings);
+                if let (Some(checkout), Some(mapping)) = (checkout, mapping) {
+                    if self.version < 7 && surrounds(&mapping.root, &checkout.root) {
+                        return Err(BypassReason::OutdatedPrediction);
+                    }
+                    if mapping.placeholder == checkout.placeholder {
+                        relative.insert(denormalize_path(path, path_mappings, store_root)?);
+                    }
+                }
                 let path = denormalize_path(path, path_mappings, store_root)?;
                 named.insert(path.clone());
                 paths.insert(path);
@@ -1670,7 +1694,8 @@ impl RustcInputPrediction {
             &mut prefetched_metadata,
         )?
         .with_native_only(native_only)
-        .with_native_walk(native_walk))
+        .with_native_walk(native_walk)
+        .with_relative(relative))
     }
 }
 
@@ -3858,8 +3883,20 @@ impl<'a> ActionBuilder<'a> {
     }
 
     fn normalize_file_path(&self, path: &Path) -> Result<String, BypassReason> {
-        self.normalize_path(path)
-            .or_else(|reason| key_nix_store_path(path, &self.context.working_dir, reason))
+        let normalized = self
+            .normalize_path(path)
+            .or_else(|reason| key_nix_store_path(path, &self.context.working_dir, reason))?;
+        if let Some(mapping) = named_mapping(&normalized, &self.context.path_mappings)
+            && let Some(checkout) =
+                checkout_mapping(&self.context.path_mappings, &self.context.working_dir)
+            && surrounds(&mapping.root, &checkout.root)
+        {
+            let absolute = normalize_components(&self.context.working_dir.join(path));
+            if self.context.relative_inputs.contains(&absolute) {
+                return beside_checkout(&absolute, checkout);
+            }
+        }
+        Ok(normalized)
     }
 
     fn normalize_path(&self, path: &Path) -> Result<String, BypassReason> {
@@ -3884,32 +3921,104 @@ fn directly_in_any_directory(path: &str, directories: &BTreeSet<String>) -> bool
     })
 }
 
+/// The root of the checkout a compilation belongs to: the deepest one around
+/// the directory it runs in.
+fn checkout_mapping<'a>(
+    mappings: &'a [PathMapping],
+    working_dir: &Path,
+) -> Option<&'a PathMapping> {
+    let working_dir = normalize_components(working_dir);
+    mappings
+        .iter()
+        .filter(|mapping| working_dir.starts_with(normalize_components(&mapping.root)))
+        .max_by_key(|mapping| mapping.root.components().count())
+}
+
+/// Whether `outer` holds the whole checkout at `root`, so that a path spelled
+/// through it names one checkout rather than a place in any of them.
+fn surrounds(outer: &Path, root: &Path) -> bool {
+    let (outer, root) = (normalize_components(outer), normalize_components(root));
+    root != outer && root.starts_with(outer)
+}
+
+/// The mapping whose placeholder a normalized path starts with.
+fn named_mapping<'a>(value: &str, mappings: &'a [PathMapping]) -> Option<&'a PathMapping> {
+    let (placeholder, rest) = value.strip_prefix("${")?.split_once('}')?;
+    if !rest.is_empty() && !rest.starts_with('/') {
+        return None;
+    }
+    mappings
+        .iter()
+        .find(|mapping| mapping.placeholder == placeholder)
+}
+
+/// Spell a path by its place relative to the checkout's root, as in
+/// `${workspace}/../data/table.txt`.
+fn beside_checkout(path: &Path, checkout: &PathMapping) -> Result<String, BypassReason> {
+    let root = normalize_components(&checkout.root);
+    let shared = root
+        .components()
+        .zip(path.components())
+        .take_while(|(left, right)| left == right)
+        .count();
+    if shared == 0 {
+        return Err(BypassReason::UnmappedAbsolutePath(path.to_path_buf()));
+    }
+    let mut spelled = format!("${{{}}}", checkout.placeholder);
+    for _ in root.components().skip(shared) {
+        spelled.push_str("/..");
+    }
+    for component in path.components().skip(shared) {
+        spelled.push('/');
+        spelled.push_str(
+            component
+                .as_os_str()
+                .to_str()
+                .ok_or_else(|| BypassReason::NonUtf8Path(path.to_path_buf()))?,
+        );
+    }
+    Ok(spelled)
+}
+
 fn denormalize_path(
     value: &str,
     mappings: &[PathMapping],
     store_root: &str,
 ) -> Result<PathBuf, BypassReason> {
-    for mapping in mappings {
-        let prefix = format!("${{{}}}", mapping.placeholder);
-        let suffix = if value == prefix {
-            ""
-        } else if let Some(suffix) = value.strip_prefix(&format!("{prefix}/")) {
-            suffix
-        } else {
-            continue;
-        };
-        if !mapping.root.is_absolute()
-            || (!suffix.is_empty()
-                && suffix.split('/').any(|component| {
-                    component.is_empty()
-                        || matches!(component, "." | "..")
-                        || component.contains('\\')
-                }))
-        {
-            return Err(BypassReason::InvalidPredictedInput(value.into()));
-        }
+    if let Some(mapping) = named_mapping(value, mappings) {
+        let invalid = || BypassReason::InvalidPredictedInput(value.into());
         let mut path = normalize_components(&mapping.root);
+        if !path.is_absolute() {
+            return Err(invalid());
+        }
+        let mut suffix = value
+            .split_once('}')
+            .map_or("", |(_, suffix)| suffix.trim_start_matches('/'));
+        let mut climbed = false;
+        while let Some(rest) = suffix.strip_prefix("../") {
+            if !path.pop() {
+                return Err(invalid());
+            }
+            climbed = true;
+            suffix = rest;
+        }
+        if !suffix.is_empty()
+            && suffix.split('/').any(|component| {
+                component.is_empty() || matches!(component, "." | "..") || component.contains('\\')
+            })
+        {
+            return Err(invalid());
+        }
         path.extend(suffix.split('/').filter(|component| !component.is_empty()));
+        // A prediction can come from a shared cache, so climbing out of a root
+        // must still end below another one.
+        if climbed
+            && !mappings
+                .iter()
+                .any(|mapping| path.starts_with(normalize_components(&mapping.root)))
+        {
+            return Err(invalid());
+        }
         return Ok(path);
     }
     // Predictions can come from a shared cache. Check the symlink target as

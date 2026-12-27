@@ -735,8 +735,16 @@ fn compile_cached(
                 prediction_missing = !action_lookup_attempted;
             }
             // A prediction learned on another branch can name a file this
-            // checkout lacks. Compiling normally is the whole consequence.
-            Err(error) if is_missing_compiler_input(&error) => {
+            // checkout lacks, and one recorded by an older release can name a
+            // file of another checkout. Compiling normally is the whole
+            // consequence.
+            Err(error)
+                if is_missing_compiler_input(&error)
+                    || matches!(
+                        error.downcast_ref::<BypassReason>(),
+                        Some(BypassReason::OutdatedPrediction)
+                    ) =>
+            {
                 prediction_error = true;
                 session::report_shim_debug(&format!("prediction was not restored: {error:#}"));
             }
@@ -5392,6 +5400,7 @@ fn base_action_context(
         environment,
         portable_environment: BTreeSet::new(),
         inputs: unrecorded.inputs,
+        relative_inputs: BTreeSet::new(),
     };
     if let Some(inputs) = &portable.build_script_inputs {
         context.inputs.push(inputs.input.clone());

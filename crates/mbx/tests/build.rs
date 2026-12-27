@@ -7811,6 +7811,67 @@ fn mapping_the_workspace_root_shares_an_object_that_expands_file() {
     }
 }
 
+/// A crate that reads a file beside its workspace is shared with a checkout
+/// whose file is the same, and never carries the file of another checkout.
+#[cfg(unix)]
+#[test]
+fn a_file_beside_the_workspace_is_the_one_of_its_own_checkout() {
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    let toolchains = |name, folder| {
+        std::env::var(name).unwrap_or_else(|_| home.join(folder).display().to_string())
+    };
+    let (cargo_home, rustup_home) = (
+        toolchains("CARGO_HOME", ".cargo"),
+        toolchains("RUSTUP_HOME", ".rustup"),
+    );
+    for (text, expected) in [("same", "hit"), ("changed", "miss")] {
+        let directory = tempfile::tempdir().unwrap();
+        let store = directory.path().join("store");
+        for (checkout, table) in [("first", "same"), ("second", text)] {
+            let project = directory.path().join(checkout).join("workspace");
+            std::fs::create_dir_all(project.join("src")).unwrap();
+            std::fs::create_dir_all(project.join("../data")).unwrap();
+            std::fs::write(project.join("../data/table.txt"), table).unwrap();
+            std::fs::write(
+                project.join("Cargo.toml"),
+                "[package]\nname = \"reader\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            )
+            .unwrap();
+            std::fs::write(
+                project.join("src/lib.rs"),
+                "pub const TABLE: &str = include_str!(\"../../data/table.txt\");\n",
+            )
+            .unwrap();
+            std::fs::write(
+                project.join("src/main.rs"),
+                "fn main() {\n    print!(\"{}\", reader::TABLE);\n}\n",
+            )
+            .unwrap();
+            generate_lockfile(&project);
+            let targets = project.join("target");
+            build_with(
+                &project,
+                &store,
+                &directory.path().join(format!("{checkout}.json")),
+                &[
+                    ("CARGO_TARGET_DIR", targets.to_str().unwrap()),
+                    ("HOME", directory.path().to_str().unwrap()),
+                    ("CARGO_HOME", &cargo_home),
+                    ("RUSTUP_HOME", &rustup_home),
+                ],
+            );
+            let printed = Command::new(targets.join("debug/reader")).output().unwrap();
+            assert_eq!(String::from_utf8(printed.stdout).unwrap(), table);
+        }
+        let outcomes = second_build_outcomes(&store);
+        assert_eq!(
+            outcomes.get("reader").map(String::as_str),
+            Some(expected),
+            "{text}: {outcomes:?}"
+        );
+    }
+}
+
 /// What the second checkout's build recorded for each crate it compiled.
 ///
 /// A stream is named for the millisecond its build started, so sorting the
