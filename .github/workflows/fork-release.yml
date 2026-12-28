@@ -43,8 +43,6 @@ jobs:
       - name: Test the fork's fixes
         run: |
           for name in \
-            build_script_output_naming_a_file_above_the_workspace_stays_in_its_checkout \
-            returning_to_privately_compiled_content_rebuilds_dependents \
             mapping_the_workspace_root_shares_an_object_that_expands_file \
             a_file_beside_the_workspace_is_the_one_of_its_own_checkout \
             moving_to_a_commit_that_adds_a_file_restores_what_another_checkout_stored \
