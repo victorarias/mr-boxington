@@ -2784,7 +2784,7 @@ fn plain_cargo_writes_after_selection_keep_a_recorded_view() {
                 &Precedence::default(),
                 RunningPrograms::Ignore,
                 false,
-                now_secs(),
+                now_secs() + 2 * KEPT_AFTER_USE_SECS,
                 |_| {},
                 |_| {},
                 || {},
@@ -2850,12 +2850,12 @@ fn plain_cargo_writes_while_acquiring_locks_are_not_absorbed_by_pruning() {
         let outcome = collect_with(
             &config.target.root,
             Some(0),
-            Some(Duration::from_secs(60)),
+            Some(Duration::from_secs(3 * KEPT_AFTER_USE_SECS)),
             None,
             &Precedence::default(),
             RunningPrograms::Ignore,
             false,
-            now_secs(),
+            now_secs() + 2 * KEPT_AFTER_USE_SECS,
             |_| {
                 calls += 1;
                 if calls == 1 {

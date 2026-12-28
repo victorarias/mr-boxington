@@ -905,6 +905,46 @@ fn a_short_disk_collects_live_targets_past_their_budget() {
     );
 }
 
+/// The lease ends with the build, and an install copies what it built minutes
+/// later: neither a short disk nor a budget takes the target before that.
+#[test]
+fn a_target_used_in_the_last_hour_stays_on_a_short_disk_and_over_the_budget() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = super::cargo_tests::managed_target_config(directory.path());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let view = |name, updated_secs| {
+        low_disk_view(
+            &config,
+            directory.path(),
+            name,
+            updated_secs,
+            &[("artifact", 64)],
+            false,
+        )
+    };
+    let over_budget = RetentionSettings {
+        target_max_bytes: Some(0),
+        min_free: None,
+        ..always_short()
+    };
+    for retention in [always_short(), over_budget] {
+        let built_minutes_ago = view("built-minutes-ago", now - 10 * 60);
+        let idle_for_two_hours = view("idle-for-two-hours", now - 2 * 60 * 60);
+
+        prune_targets(&config, &retention, config.gc.max_bytes);
+
+        assert!(has_outputs(&built_minutes_ago));
+        assert!(!has_outputs(&idle_for_two_hours));
+    }
+
+    let built_minutes_ago = view("built-minutes-ago", now - 10 * 60);
+    collect_low_disk(&config, &always_short());
+    assert!(has_outputs(&built_minutes_ago));
+}
+
 #[test]
 fn json_report_includes_low_disk_target_removals() {
     let directory = tempfile::tempdir().unwrap();

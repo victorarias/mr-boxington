@@ -64,6 +64,12 @@ const VIEW_RECORD_VERSION: u8 = 1;
 /// a record this fresh is a build starting, whatever the selection said.
 const RECENTLY_CLAIMED: u64 = 2;
 
+/// How long after its last use a live checkout's view stays, whatever the
+/// budget or the disk asks for. The lease ends with the build, while what it
+/// built is still to be run, copied or packed. A `make install` copied a program
+/// 7m51s after building it; a sweep on a short disk had taken it by then.
+const KEPT_AFTER_USE_SECS: u64 = 60 * 60;
+
 /// The clock records and collection share: whole seconds since the epoch.
 fn now_secs() -> u64 {
     SystemTime::now()
@@ -2616,7 +2622,11 @@ fn collect_with(
         entries.sort_by_key(|entry| entry.2);
         let mut candidates: Vec<_> = entries
             .iter()
-            .filter(|entry| !selected.contains(&entry.0) && entry.5 != Standing::Keep)
+            .filter(|entry| {
+                !selected.contains(&entry.0)
+                    && entry.5 != Standing::Keep
+                    && now.saturating_sub(entry.2) >= KEPT_AFTER_USE_SECS
+            })
             .collect();
         // Stable, so each standing stays oldest-first.
         candidates.sort_by_key(|entry| entry.5);
@@ -2630,7 +2640,7 @@ fn collect_with(
         }
         if remaining > max_bytes {
             log::warn!(
-                "managed target directories still hold {} after collection, over the {} budget; protected or untracked targets are kept",
+                "managed target directories still hold {} after collection, over the {} budget; targets that are protected or were used in the last hour are kept",
                 bytesize::ByteSize::b(remaining).display().iec(),
                 bytesize::ByteSize::b(max_bytes).display().iec(),
             );

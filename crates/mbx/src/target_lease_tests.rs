@@ -1489,7 +1489,7 @@ fn a_view_without_a_record_is_collected_by_a_budget() {
     }
     let directory = tempfile::tempdir().unwrap();
     let config = lease_test_config(directory.path(), true);
-    let (_workspace, view) = unrecorded_view(directory.path(), &config, "lost", 0);
+    let (_workspace, view) = unrecorded_view(directory.path(), &config, "lost", 3);
 
     let outcome = collect(&config.target.root, Some(0), None, false).unwrap();
 
@@ -1657,7 +1657,7 @@ fn a_write_past_the_sweeps_clock_keeps_a_view_without_a_record() {
     }
     let directory = tempfile::tempdir().unwrap();
     let config = lease_test_config(directory.path(), true);
-    let (_workspace, view) = unrecorded_view(directory.path(), &config, "lost", 0);
+    let (_workspace, view) = unrecorded_view(directory.path(), &config, "lost", 3);
 
     let outcome = collect_with(
         &config.target.root,
