@@ -67,8 +67,11 @@ const RECENTLY_CLAIMED: u64 = 2;
 /// How long after its last use a live checkout's view stays, whatever the
 /// budget or the disk asks for. The lease ends with the build, while what it
 /// built is still to be run, copied or packed. A `make install` copied a program
-/// 7m51s after building it; a sweep on a short disk had taken it by then.
-const KEPT_AFTER_USE_SECS: u64 = 60 * 60;
+/// 7m51s after building it, and a sweep on a short disk had taken it by then. The
+/// longest build that install waits for took 10m39s. An hour kept 10 GiB of
+/// targets over the budget on a busy machine, at the cost of shared objects; 20
+/// and 30 minutes kept none.
+const KEPT_AFTER_USE_SECS: u64 = 20 * 60;
 
 /// The clock records and collection share: whole seconds since the epoch.
 fn now_secs() -> u64 {
@@ -2640,7 +2643,7 @@ fn collect_with(
         }
         if remaining > max_bytes {
             log::warn!(
-                "managed target directories still hold {} after collection, over the {} budget; targets that are protected or were used in the last hour are kept",
+                "managed target directories still hold {} after collection, over the {} budget; targets that are protected or were used in the last 20 minutes are kept",
                 bytesize::ByteSize::b(remaining).display().iec(),
                 bytesize::ByteSize::b(max_bytes).display().iec(),
             );

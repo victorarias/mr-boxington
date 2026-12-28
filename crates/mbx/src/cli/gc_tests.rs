@@ -908,7 +908,7 @@ fn a_short_disk_collects_live_targets_past_their_budget() {
 /// The lease ends with the build, and an install copies what it built minutes
 /// later: neither a short disk nor a budget takes the target before that.
 #[test]
-fn a_target_used_in_the_last_hour_stays_on_a_short_disk_and_over_the_budget() {
+fn a_target_used_minutes_ago_stays_on_a_short_disk_and_over_the_budget() {
     let directory = tempfile::tempdir().unwrap();
     let config = super::cargo_tests::managed_target_config(directory.path());
     let now = std::time::SystemTime::now()
@@ -932,12 +932,12 @@ fn a_target_used_in_the_last_hour_stays_on_a_short_disk_and_over_the_budget() {
     };
     for retention in [always_short(), over_budget] {
         let built_minutes_ago = view("built-minutes-ago", now - 10 * 60);
-        let idle_for_two_hours = view("idle-for-two-hours", now - 2 * 60 * 60);
+        let idle_for_half_an_hour = view("idle-for-half-an-hour", now - 30 * 60);
 
         prune_targets(&config, &retention, config.gc.max_bytes);
 
         assert!(has_outputs(&built_minutes_ago));
-        assert!(!has_outputs(&idle_for_two_hours));
+        assert!(!has_outputs(&idle_for_half_an_hour));
     }
 
     let built_minutes_ago = view("built-minutes-ago", now - 10 * 60);

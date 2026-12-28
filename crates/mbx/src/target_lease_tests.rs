@@ -1333,9 +1333,9 @@ fn a_program_running_from_a_view_keeps_it_from_a_budget() {
     assert!(!has_outputs(&view));
 }
 
-/// A disk short of `gc.min_free_size` outranks a program run by hand, as it
-/// outranks a target built a moment ago: the view goes, and on Linux the
-/// program itself keeps running from the unlinked file.
+/// A disk short of `gc.min_free_size` outranks a program run by hand: once the
+/// view has gone unused for a while it goes, and on Linux the program itself
+/// keeps running from the unlinked file.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_short_disk_collects_a_view_a_program_runs_from() {
