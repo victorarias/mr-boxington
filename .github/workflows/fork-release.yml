@@ -1,0 +1,97 @@
+name: fork-release
+
+# Builds this fork's mbx: an upstream release with our fixes on top.
+# A push to fork/<version> builds and tests it. A tag v<version>-fork.<n>
+# also publishes it as a release of this repository.
+
+on:
+  push:
+    branches: ["fork/**"]
+    tags: ["v*-fork.*"]
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Ubuntu image, so the program also starts on systems with
+          # an older glibc than ours.
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+          - target: aarch64-apple-darwin
+            runner: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component llvm-tools
+          rustup default stable
+          rustup target add "${{ matrix.target }}"
+      - name: Test the fork's fixes
+        run: |
+          for name in \
+            build_script_output_naming_a_file_above_the_workspace_stays_in_its_checkout \
+            returning_to_privately_compiled_content_rebuilds_dependents \
+            mapping_the_workspace_root_shares_an_object_that_expands_file \
+            a_file_beside_the_workspace_is_the_one_of_its_own_checkout \
+            moving_to_a_commit_that_adds_a_file_restores_what_another_checkout_stored \
+            moving_to_a_commit_that_drops_a_file_restores_what_another_checkout_stored \
+            a_new_checkout_restores_a_commit_other_than_the_last_one_built \
+            target_views::a_new_checkout_copies_units_only_from_one_with_its_path_settings; do
+            cargo test --locked --package mbx --test build -- --exact "$name" | tee test.log
+            grep -q "1 passed" test.log
+          done
+          cargo test --locked --package mbx-cache-rustc --lib -- --exact tests::checkouts_look_a_crate_behind_a_link_out_of_the_workspace_up_alike | tee test.log
+          grep -q "1 passed" test.log
+          cargo test --locked --package mbx --lib -- --exact cli::gc_tests::a_target_used_minutes_ago_stays_on_a_short_disk_and_over_the_budget | tee test.log
+          grep -q "1 passed" test.log
+      - name: Test links without PIE
+        if: runner.os == 'Linux'
+        run: |
+          cargo test --locked --package mbx --test build -- --exact a_program_linked_without_pie_is_restored_in_another_checkout | tee test.log
+          grep -q "1 passed" test.log
+      - name: Build with a training run
+        env:
+          MBX_RELEASE: 1
+          MBX_PGO_TARGET: ${{ matrix.target }}
+          CFLAGS: ${{ runner.os == 'macOS' && '-fno-profile-generate -fno-profile-use' || '' }}
+          CXXFLAGS: ${{ runner.os == 'macOS' && '-fno-profile-generate -fno-profile-use' || '' }}
+        run: benchmarks/pgo.bash
+      - name: Pack
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir pack
+          cp "target/$TARGET/release/mbx" LICENSE NOTICE pack/
+          tar -C pack -czf "mbx-$TARGET.tar.gz" mbx LICENSE NOTICE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mbx-${{ matrix.target }}
+          path: mbx-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+      # Each platform publishes its own file, so that one GitHub has no machine
+      # for does not hold up the others.
+      - name: Publish
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 ||
+            gh release create "$TAG" --verify-tag --title "$TAG" \
+              --notes "mbx ${TAG%-fork.*} with our fixes. The commits after the official tag show them." ||
+            gh release view "$TAG" >/dev/null
+          gh release upload "$TAG" "mbx-${{ matrix.target }}.tar.gz"
