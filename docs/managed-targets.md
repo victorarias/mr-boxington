@@ -367,10 +367,11 @@ this way.
 
 This protection does not apply while the disk is short of `gc.min_free_size`
 (see [When the disk runs low](#when-the-disk-runs-low)). On a short disk, only
-a lease or Cargo's build lock keeps a directory, so a program started by hand
-can lose its target directory. On Linux and macOS it keeps running, but it
-cannot be started again until the next build. Cargo run through the `target`
-link without mbx is protected while Cargo holds its build lock.
+a lease, Cargo's build lock or a use in the last 20 minutes keeps a directory,
+so a program started by hand can lose its target directory. On Linux and macOS
+it keeps running, but it cannot be started again until the next build. Cargo run
+through the `target` link without mbx is protected while Cargo holds its build
+lock.
 
 Ctrl-C stops the whole process group, so it ends the command and its lease
 together.
@@ -382,8 +383,8 @@ Collection samples profile directory modification times and their immediate
 `deps/`, `build/`, `.fingerprint/`, and `incremental/` directories, plus the
 top-level `doc/` directory, for both age
 expiry and size ranking. In-place overwrites and deeper output additions can
-leave these times unchanged. Plain Cargo has no mbx lease; recent writes do
-not prevent eviction when the size budget requires it.
+leave these times unchanged. Plain Cargo has no mbx lease; a write that these
+times show keeps the directory for 20 minutes, like any other use.
 
 After collecting a view whose checkout still exists, GC leaves an empty
 directory at the same path. It never changes the checkout's `target` link.
@@ -419,9 +420,8 @@ A target directory is removed when any of these is true:
   in that checkout can restore matching cached outputs. Evicted or unsupported
   work must compile again.
 - The managed targets together exceed `target.max_size`. The least recently
-  used go first, including the most recent directory if needed. Active builds
-  and `target.keep` protect targets; if protected state prevents meeting the
-  budget, mbx warns.
+  used go first. Active builds, `target.keep` and a use in the last 20 minutes
+  protect targets; if protected state prevents meeting the budget, mbx warns.
 - The disk is low on space. See [When the disk runs low](#when-the-disk-runs-low).
 
 [Keep or evict specific checkouts](#keep-or-evict-specific-checkouts) changes
@@ -685,7 +685,8 @@ private state and shared cache data regardless of the budgets:
    sessions, including those used in the last hour.
 2. Managed target directories, least recently used first, with
    `target.evict_first` checkouts ahead of the rest and `target.keep` checkouts
-   left alone.
+   left alone. A directory used in the last 20 minutes stays, here and over a
+   budget, because what a build made is often run or copied after the build ends.
 3. Shared cache objects on the cache disk, after collecting private state and
    managed targets stops removing anything.
 

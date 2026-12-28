@@ -1799,12 +1799,12 @@ pub(super) fn collect_low_disk_targets(
         return false;
     };
     let limit = usage.saturating_sub(shortfall);
-    // A short disk outranks a program running from a target, the same as it
-    // outranks a target built a moment ago (jdx/mr-boxington#872): only a
-    // lease or Cargo's lock keeps a view here. That is decided for views,
-    // which mbx owns and this collection removes whole. A target directory
-    // mbx does not manage loses the same units as in any other collection,
-    // and a program running from it still keeps it.
+    // A short disk outranks a program running from a target
+    // (jdx/mr-boxington#872): only a lease, Cargo's lock or a use in the last
+    // 20 minutes keeps a view here. That is decided for views, which mbx owns
+    // and this collection removes whole. A target directory mbx does not manage
+    // loses the same units as in any other collection, and a program running
+    // from it still keeps it.
     let outcome = match target::collect_by(
         &config.target.root,
         Some(limit),
@@ -2378,9 +2378,9 @@ fn incremental_disk(
 ///
 /// Also says whether a program running from a target keeps it. Under the
 /// budget alone it does; once the target disk is short of `gc.min_free_size`
-/// it does not, as jdx/mr-boxington#872 settled for recently built targets:
-/// a full disk fails every build on it, while the program can be started
-/// again after a rebuild.
+/// it does not (jdx/mr-boxington#872): a full disk fails every build on it,
+/// while the program can be started again after a rebuild. Either way a target
+/// used in the last 20 minutes stays.
 fn target_limit(
     config: &Config,
     retention: &RetentionSettings,
@@ -2420,7 +2420,7 @@ fn warn_if_still_low(config: &Config, retention: &RetentionSettings) {
             .map(|others| format!("; {others}"))
             .unwrap_or_default();
         log::warn!(
-            "the disk holding {} still has {} free after collection, under the {} minimum; collection removed everything it is allowed to remove (active state and explicitly kept targets are retained), so something else may be using the disk{others}",
+            "the disk holding {} still has {} free after collection, under the {} minimum; collection removed everything it is allowed to remove (active state, explicitly kept targets and targets used in the last 20 minutes are retained), so something else may be using the disk{others}",
             disk.path.display(),
             ByteSize::b(disk.available).display().iec(),
             ByteSize::b(disk.min_free).display().iec(),
